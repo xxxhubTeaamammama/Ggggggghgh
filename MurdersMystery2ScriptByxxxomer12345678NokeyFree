@@ -1,0 +1,470 @@
+-- Rayfield UI + improved Role ESP and Murders Safe toggle
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+   Name = "Murder Mystery 2 Script By xxxomer12345678",
+   LoadingTitle = "Murder Mystery 2",
+   LoadingSubtitle = "Script Hub",
+   ConfigurationSaving = {
+      Enabled = true,
+      FolderName = "MM2Hub",
+      FileName = "Config"
+   },
+   Discord = {
+      Enabled = false,
+      Invite = "",
+      RememberJoins = true
+   },
+   KeySystem = false
+})
+
+local Tab1 = Window:CreateTab("PLAYER", 4483362458)
+local Tab2 = Window:CreateTab("AUTO", 4483362458)
+local Tab3 = Window:CreateTab("OHTER", 4483362458)
+
+local PlayerSection = Tab1:CreateSection("Player Functions")
+
+-- Services and locals
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Helper: robust tool check (checks Character and Backpack)
+local function hasTool(player, toolName)
+   if not player then return false end
+   local backpack = player:FindFirstChild("Backpack")
+   if backpack and backpack:FindFirstChild(toolName) then return true end
+   local char = player.Character
+   if char and char:FindFirstChild(toolName) then return true end
+   return false
+end
+
+-- ESP manager
+local espFolder = workspace:FindFirstChild("MM2_ESP")
+if not espFolder then
+   espFolder = Instance.new("Folder")
+   espFolder.Name = "MM2_ESP"
+   espFolder.Parent = workspace
+end
+
+local highlights = {} -- map player -> Highlight instance
+local espConnection
+
+local function createHighlight(player, color)
+   if not player or not player.Character then return end
+   local key = player.UserId
+   local existing = highlights[key]
+   if existing and existing.Parent then
+      existing.FillColor = color
+      return existing
+   end
+   if existing then
+      pcall(function() existing:Destroy() end)
+      highlights[key] = nil
+   end
+   local h = Instance.new("Highlight")
+   h.Name = player.Name .. "_ESP"
+   h.Adornee = player.Character
+   h.FillColor = color
+   h.OutlineColor = Color3.fromRGB(0,0,0)
+   h.FillTransparency = 0.35
+   h.OutlineTransparency = 0
+   h.Parent = espFolder
+   highlights[key] = h
+   return h
+end
+
+local function removeHighlight(player)
+   if not player then return end
+   local key = player.UserId
+   if highlights[key] then
+      pcall(function() highlights[key]:Destroy() end)
+      highlights[key] = nil
+   end
+end
+
+local function clearAllHighlights()
+   for k, v in pairs(highlights) do
+      pcall(function() v:Destroy() end)
+      highlights[k] = nil
+   end
+end
+
+-- Role ESP Toggle (handles Knife red, Gun blue, others green)
+local roleESPActive = false
+local roleToggle = Tab1:CreateToggle({
+   Name = "Role esp 🌐",
+   CurrentValue = false,
+   Flag = "RoleESP_Toggle",
+   Callback = function(state)
+      roleESPActive = state
+      if roleESPActive then
+         if espConnection then espConnection:Disconnect() end
+         espConnection = RunService.Heartbeat:Connect(function()
+            if not LocalPlayer.Character then return end
+            -- determine current owners
+            local knifeOwner = nil
+            local gunOwner = nil
+            for _, p in pairs(Players:GetPlayers()) do
+               if p ~= LocalPlayer then
+                  if hasTool(p, "Knife") then
+                     knifeOwner = p
+                     break
+                  end
+               end
+            end
+            for _, p in pairs(Players:GetPlayers()) do
+               if p ~= LocalPlayer then
+                  if hasTool(p, "Gun") then
+                     gunOwner = p
+                     break
+                  end
+               end
+            end
+
+            -- update highlights for each player
+            for _, p in pairs(Players:GetPlayers()) do
+               if p == LocalPlayer then
+                  removeHighlight(p)
+               else
+                  -- ensure character exists
+                  if not p.Character or not p.Character.Parent then
+                     removeHighlight(p)
+                  else
+                     -- priority: Knife (red) > Gun (blue) > others (green)
+                     if knifeOwner and p == knifeOwner then
+                        createHighlight(p, Color3.fromRGB(255,0,0))
+                     elseif gunOwner and p == gunOwner then
+                        createHighlight(p, Color3.fromRGB(0,0,255))
+                     else
+                        createHighlight(p, Color3.fromRGB(0,255,0))
+                     end
+                  end
+               end
+            end
+
+            -- remove highlights for players that left or lost character
+            for _, p in pairs(Players:GetPlayers()) do end
+            -- cleanup any highlights whose player left
+            for key, high in pairs(highlights) do
+               if high and high.Parent then
+                  local ownerName = tostring(high.Name):gsub("_ESP","")
+                  if not Players:FindFirstChild(ownerName) then
+                     pcall(function() high:Destroy() end)
+                     highlights[key] = nil
+                  end
+               end
+            end
+         end)
+      else
+         if espConnection then
+            espConnection:Disconnect()
+            espConnection = nil
+         end
+         clearAllHighlights()
+      end
+   end
+})
+
+-- Murders Safe Toggle (start/stop)
+local safeActive = false
+local safeConn
+local safeBlockName = "MM2_SAFE_BLOCK_" .. (LocalPlayer.Name or "Local")
+local safeRadius = 12 -- detection radius in studs
+local elevated = false
+local savedCFrame = nil
+
+local function createSafeBlock(atCFrame)
+   local existing = workspace:FindFirstChild(safeBlockName)
+   if existing then return existing end
+   local part = Instance.new("Part")
+   part.Name = safeBlockName
+   part.Size = Vector3.new(10,1,10)
+   part.Anchored = true
+   part.CanCollide = true
+   part.Position = (atCFrame.Position - Vector3.new(0,3,0))
+   part.TopSurface = Enum.SurfaceType.Smooth
+   part.Parent = workspace
+   return part
+end
+
+local function destroySafeBlock()
+   local existing = workspace:FindFirstChild(safeBlockName)
+   if existing then
+      pcall(function() existing:Destroy() end)
+   end
+end
+
+local safeToggle = Tab1:CreateToggle({
+   Name = "Murders Safe 🔷",
+   CurrentValue = false,
+   Flag = "MurdersSafe_Toggle",
+   Callback = function(state)
+      safeActive = state
+      if safeActive then
+         if safeConn then safeConn:Disconnect() end
+         -- ensure character
+         local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+         local hrp = char:WaitForChild("HumanoidRootPart", 5)
+         if not hrp then return end
+         savedCFrame = hrp.CFrame
+         elevated = false
+
+         safeConn = RunService.Heartbeat:Connect(function()
+            if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then return end
+            hrp = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local attackerNear = false
+            for _, p in pairs(Players:GetPlayers()) do
+               if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+                  if hasTool(p, "Knife") then
+                     local dist = (p.Character.HumanoidRootPart.Position - hrp.Position).Magnitude
+                     if dist <= safeRadius then
+                        attackerNear = true
+                        break
+                     end
+                  end
+               end
+            end
+
+            if attackerNear and not elevated then
+               -- save and elevate
+               if hrp and hrp.Parent then
+                  savedCFrame = hrp.CFrame
+                  -- teleport up
+                  local target = savedCFrame + Vector3.new(0, 50, 0)
+                  pcall(function() hrp.CFrame = target end)
+                  createSafeBlock(hrp.CFrame)
+                  elevated = true
+               end
+            elseif not attackerNear and elevated then
+               -- return to original
+               if savedCFrame and hrp and hrp.Parent then
+                  pcall(function() hrp.CFrame = savedCFrame end)
+               end
+               destroySafeBlock()
+               elevated = false
+            end
+         end)
+      else
+         if safeConn then
+            safeConn:Disconnect()
+            safeConn = nil
+         end
+         -- restore if elevated
+         if elevated and savedCFrame and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+            pcall(function() LocalPlayer.Character.HumanoidRootPart.CFrame = savedCFrame end)
+         end
+         destroySafeBlock()
+         elevated = false
+      end
+   end
+})-- AUTO sekmesi butonları
+
+-- Helper: tool sahibi oyuncu bul
+local function getPlayerWithTool(toolName)
+    for _, p in pairs(game:GetService("Players"):GetPlayers()) do
+        local bp = p:FindFirstChild("Backpack")
+        local char = p.Character
+        if (bp and bp:FindFirstChild(toolName)) or (char and char:FindFirstChild(toolName)) then
+            return p
+        end
+    end
+    return nil
+end
+
+-- Helper: draggable gui buton
+local function createDraggableButton(text, callback)
+    local ScreenGui = Instance.new("ScreenGui", game:GetService("CoreGui"))
+    local TextButton = Instance.new("TextButton", ScreenGui)
+
+    TextButton.Size = UDim2.new(0, 150, 0, 50)
+    TextButton.Position = UDim2.new(0.4, 0, 0.4, 0)
+    TextButton.Text = text
+    TextButton.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    TextButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    TextButton.Active = true
+    TextButton.Draggable = true
+    TextButton.Visible = true
+
+    TextButton.MouseButton1Click:Connect(function()
+        callback()
+    end)
+    return TextButton
+end
+
+-----------------------------------------------------------
+-- 1. Sheriff auto Kill murders
+local sheriffAutoBtn = Tab2:CreateButton({
+    Name = "Sheriff auto Kill murders",
+    Callback = function()
+        createDraggableButton("Auto Shoot 🔫", function()
+            local murderer = getPlayerWithTool("Knife")
+            if murderer and murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart") then
+                local targetPos = murderer.Character.HumanoidRootPart.Position
+                local args = {
+                    [1] = 1,
+                    [2] = targetPos,
+                    [3] = "AH2"
+                }
+                pcall(function()
+                    game:GetService("Players").LocalPlayer.Character.Gun.KnifeLocal.CreateBeam.RemoteFunction:InvokeServer(unpack(args))
+                end)
+            end
+        end)
+    end
+})
+
+-----------------------------------------------------------
+-- 2. Murders auto Kill
+local murderAutoBtn = Tab2:CreateButton({
+    Name = "Murders auto Kill",
+    Callback = function()
+        createDraggableButton("Auto Throw 🔪", function()
+            local sheriff = getPlayerWithTool("Gun")
+            if sheriff and sheriff.Character and sheriff.Character:FindFirstChild("HumanoidRootPart") then
+                local hrp = sheriff.Character.HumanoidRootPart
+                local args = {
+                    [1] = CFrame.new(hrp.Position) * CFrame.Angles(0,0,0),
+                    [2] = hrp.Position
+                }
+                pcall(function()
+                    game:GetService("Players").LocalPlayer.Character.Knife.Throw:FireServer(unpack(args))
+                end)
+            end
+        end)
+    end
+})
+
+-----------------------------------------------------------
+-- 3. MURDERS KILL ALL
+local killAllActive = false
+local killAllConn
+
+local murderKillAllBtn = Tab2:CreateToggle({
+    Name = "MURDERS KILL ALL",
+    CurrentValue = false,
+    Flag = "MurderKillAll_Toggle",
+    Callback = function(state)
+        killAllActive = state
+        local Players = game:GetService("Players")
+        local RunService = game:GetService("RunService")
+        local LocalPlayer = Players.LocalPlayer
+
+        if killAllActive then
+            if killAllConn then killAllConn:Disconnect() end
+            killAllConn = RunService.Heartbeat:Connect(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if not hrp then return end
+                for _, p in pairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+                        local hum = p.Character:FindFirstChildOfClass("Humanoid")
+                        if hum and hum.Health > 0 then
+                            -- Teleport hızlı şekilde yanına
+                            hrp.CFrame = p.Character.HumanoidRootPart.CFrame + Vector3.new(0,0,2)
+                            wait(0.1)
+                        end
+                    end
+                end
+            end)
+        else
+            if killAllConn then
+                killAllConn:Disconnect()
+                killAllConn = nil
+            end
+        end
+    end
+})-- OHTER sekmesi butonları
+
+-----------------------------------------------------------
+-- 1. Speed menu
+local speedMenuBtn = Tab3:CreateButton({
+    Name = "Speed menu",
+    Callback = function()
+        -- draggable GUI
+        local gui = Instance.new("ScreenGui", game:GetService("CoreGui"))
+        gui.Name = "SpeedMenu"
+
+        local frame = Instance.new("Frame", gui)
+        frame.Size = UDim2.new(0, 200, 0, 100)
+        frame.Position = UDim2.new(0.4, 0, 0.4, 0)
+        frame.BackgroundColor3 = Color3.fromRGB(40,40,40)
+        frame.Active = true
+        frame.Draggable = true
+
+        local title = Instance.new("TextLabel", frame)
+        title.Size = UDim2.new(1,0,0,30)
+        title.BackgroundTransparency = 1
+        title.Text = "Speed Menu"
+        title.TextColor3 = Color3.fromRGB(255,255,255)
+
+        local input = Instance.new("TextBox", frame)
+        input.Size = UDim2.new(0.7,0,0,30)
+        input.Position = UDim2.new(0.15,0,0.5,0)
+        input.PlaceholderText = "Enter Speed"
+        input.Text = ""
+        input.BackgroundColor3 = Color3.fromRGB(60,60,60)
+        input.TextColor3 = Color3.fromRGB(255,255,255)
+
+        local apply = Instance.new("TextButton", frame)
+        apply.Size = UDim2.new(0.7,0,0,30)
+        apply.Position = UDim2.new(0.15,0,0.75,0)
+        apply.Text = "Apply"
+        apply.BackgroundColor3 = Color3.fromRGB(80,80,80)
+        apply.TextColor3 = Color3.fromRGB(255,255,255)
+
+        apply.MouseButton1Click:Connect(function()
+            local val = tonumber(input.Text)
+            if val and game:GetService("Players").LocalPlayer.Character and game:GetService("Players").LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+                game:GetService("Players").LocalPlayer.Character:FindFirstChildOfClass("Humanoid").WalkSpeed = val
+            end
+        end)
+    end
+})
+
+-----------------------------------------------------------
+-- 2. Roblox stor
+local robloxStorBtn = Tab3:CreateButton({
+    Name = "Roblox stor",
+    Callback = function()
+        loadstring(game:HttpGet("https://rawscripts.net/raw/Universal-Script-Roblox-Egor-Script-49040"))()
+    end
+})
+
+-----------------------------------------------------------
+-- 3. Golden freddy
+local goldenFreddyBtn = Tab3:CreateButton({
+    Name = "Golden freddy",
+    Callback = function()
+        loadstring(game:HttpGet("https://rawscripts.net/raw/Universal-Script-R15-Golden-Freddy-FE-Gui-48124"))()
+    end
+})
+
+-----------------------------------------------------------
+-- 4. fps-music
+local fpsMusicBtn = Tab3:CreateButton({
+    Name = "fps-music",
+    Callback = function()
+        local SoundService = game:GetService("SoundService")
+        local sound = Instance.new("Sound")
+        sound.SoundId = "rbxassetid://75865270673378"
+        sound.Volume = math.huge
+        sound.Pitch = 0.131
+        sound.Looped = true
+        sound.Parent = SoundService
+        sound:Play()
+
+        -- FPS boost basit: grafik efektlerini kapat
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        setfpscap(999) -- executor destekliyorsa
+    end
+})
+
+-----------------------------------------------------------
+-- 5. Gaze animasyon
+local gazeBtn = Tab3:CreateButton({
+    Name = "Gaze animasyon",
+    Callback = function()
+        loadstring(game:HttpGet("https://rawscripts.net/raw/Universal-Script-GAE-SIMPLIFIED-27193"))()
+    end
+})
